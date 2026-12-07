@@ -639,37 +639,81 @@ def place_boots(objs, ref, P):
     return rep
 
 
+def place_cloak(objs, ref, P):
+    """The cloak hangs from the upper back, BEHIND the pauldrons, to below the knee, and is not stretched (owner,
+    2026-12-06 21:48). Meshy made a closed mantle that wraps the neck and shoulders; keep only its back part (triangles
+    behind raw y = P["cut"], in the model's own units) and scale it UNIFORMLY so it runs from `top` to `bottom`. No
+    per-axis scale and no per-vertex push here: fit_all only moves it rigidly (tilt about x, then straight back) to clear
+    the armour. The neck collar and its shoulder spike (above `collar` of the model's height) go too: they were the
+    part that wrapped the neck."""
+    o = objs["low"]
+    V, F, luv = o["v"], o["f"], o["luv"]
+    lo, hi = bb(V)
+    cen = V[F].mean(1)
+    keep = (cen[:, 1] < P["cut"]) & (cen[:, 2] < lo[2] + P["collar"] * (hi[2] - lo[2]))
+    comp = components(F[keep], len(V))
+    ids, cnt = np.unique(comp, return_counts=True)
+    small = set(ids[cnt < 0.01 * keep.sum()])
+    kk = np.where(keep)[0]
+    keep[kk[np.array([c in small for c in comp])]] = False
+    F, luv = F[keep], luv[keep]
+    used = np.unique(F)
+    remap = -np.ones(len(V), int)
+    remap[used] = np.arange(len(used))
+    V, F = V[used], remap[F]
+    s = (P["top"] - P["bottom"]) / (V[:, 2].max() - V[:, 2].min())
+    V = V * s
+    lo2, hi2 = bb(V)
+    V = V + np.array([-(lo2[0] + hi2[0]) / 2, -hi2[1] + P["back_y"], P["top"] - hi2[2]])
+    o["v"], o["f"], o["luv"] = V, F, luv
+    return ["cloak: kept the back %d of %d triangles (raw y < %.2f), uniform scale %.2f, size %s" % (
+        keep.sum(), len(keep), P["cut"], s, np.round(V.max(0) - V.min(0), 1))]
+
+
 def place_pauldrons(objs, ref, P):
+    """Each pauldron is set in the frame of its own upper arm (owner, 2026-12-06 21:48: "the layered plates going down
+    the side of the arm not down the bicep"). Meshy stands the pauldron with its layered face towards +Y and its cap on
+    top. Here its up axis runs up the arm (elbow -> shoulder), its face points out of the arm's LATERAL side
+    (perpendicular to the arm and to the body's forward axis, so the lames stack shoulder-to-elbow down the outside of
+    the arm) and its cap sits `above` the shoulder joint. `twist` turns it about the arm axis (+ = face a little
+    forward), `tilt` leans the cap in over the top of the shoulder."""
     rep = []
+    nodes = ref["nodes"]
     for k, o in objs.items():
         sd = side_name(k)
         sgn = 1 if sd == "R" else -1
+        ua = nodes["NPC %s UpperArm [%sUar]" % (sd, sd)]["trans"]
+        fa = nodes["NPC %s Forearm [%sLar]" % (sd, sd)]["trans"]
+        a = (fa - ua) / np.linalg.norm(fa - ua)          # down the arm
+        up = -a
+        lat = np.cross([0.0, 1.0, 0.0], a)
+        lat /= np.linalg.norm(lat)
+        if lat[0] * sgn < 0:
+            lat = -lat                                   # out of the arm's outer side
+        lat = rot(up, sgn * P["twist"]) @ lat
+        u = np.cross(lat, up)
+        M = np.stack([u, lat, up], 1)                    # columns: where raw x, raw y (face), raw z (up) go
+        M = rot(u, -sgn * P["tilt"]) @ M
         V = o["v"]
         lo, hi = bb(V)
         s = P["width"] / (hi[0] - lo[0])
-        c = (lo + hi) / 2
-        V = (V - c) * s
-        # Meshy stands the pauldron with its outer face (the scale lames) towards the viewer (+Y after the turn).
-        # 1.0.0 left it that way, lying on the front of the chest (owner, 2026-12-06: "the pauldrons need to be
-        # angled back like they sit on the shoulders and point to the left and right of the body"). Yaw the face
-        # outward (and a little back), then roll the top in towards the neck so the plate follows the upper arm.
-        V = V @ rot([0, 0, 1], -sgn * P["yaw"]).T
-        V = V @ rot([0, 1, 0], -sgn * P["roll"]).T
-        V = V @ rot([1, 0, 0], P["pitch"]).T
-        lo, hi = bb(V)
-        V = V + np.array([sgn * P["x"] - (lo[0] + hi[0]) / 2, P["y"] - (lo[1] + hi[1]) / 2, P["top"] - hi[2]])
+        V = ((V - (lo + hi) / 2) * s) @ M.T
+        # cap top `above` the shoulder joint along the arm, plate centred `out` from the arm axis on the lateral side
+        V = V - up * (V @ up).max() - lat * (V @ lat).mean() - u * (V @ u).mean()
+        V = V + ua + up * P["above"] + lat * P["out"] + u * P["fwd"] * (-sgn)
         o["v"] = V
-        rep.append("%s pauldron scale %.2f yaw %.0f roll %.0f pitch %.0f" % (sd, s, P["yaw"], P["roll"], P["pitch"]))
+        rep.append("%s pauldron scale %.2f, arm %s, face %s, twist %.0f, tilt %.0f" % (
+            sd, s, np.round(a, 2), np.round(M[:, 1], 2), P["twist"], P["tilt"]))
     return rep
 
 
 PLACE = {
     "helmet": (place_helmet, dict(smin=18.5, smax=18.6, clr_top=0.8, clr_back=0.8, brow_z=121.0, clr=0.4, tolerate=10 ** 6)),
     "cuirass": (place_simple, dict(width=31.5, yc=-1.5, top=117.5)),
-    "cloak": (place_simple, dict(width=44.0, yc=-5.0, top=119.0)),
+    "cloak": (place_cloak, dict(cut=-0.10, collar=0.76, top=114.0, bottom=30.0, back_y=-14.0)),
     "gauntlets": (place_gauntlets, dict(cuff=0.62, tip_over=0.6)),
     "boots": (place_boots, dict(len_add=2.2, dy=0.6, sole_z=-0.25, ankle_z=7.0, knee_above_joint=3.0, top=74.0, follow_y=1.0)),
-    "pauldrons": (place_pauldrons, dict(width=17.0, yaw=100.0, roll=35.0, pitch=-8.0, x=16.5, y=-4.0, top=115.0)),
+    "pauldrons": (place_pauldrons, dict(width=17.0, twist=0.0, tilt=0.0, above=6.0, out=5.0, fwd=0.0)),
 }
 
 

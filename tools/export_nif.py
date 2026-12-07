@@ -316,15 +316,18 @@ HSF = 69.99125   # Skyrim havok scale
 
 
 def write_go(path, shapes, piece):
-    """ground model: BSFadeNode root -> NiNode '<Piece>GO' with a box rigid body (CLUTTER, as vanilla _go meshes)
-    -> unskinned armour shapes, recentred so the piece lies about the origin"""
+    """ground model laid out as the vanilla ones (armor\\nordplate\\cuirass_go.nif): the BSFadeNode ROOT '<Piece>GO'
+    carries the bhkCollisionObject (box rigid body, CLUTTER) and the unskinned armour shapes are its direct children,
+    recentred so the piece lies about the origin. 1.0.0 hung the collision on a child NiNode under the root; in game
+    the dropped cuirass and cloak then stayed in the air where they were dropped (test 2026-12-06, frame 21) - the
+    engine moves a dropped reference by the ROOT's rigid body."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     allv = np.concatenate([d["V"] for _, d in shapes])
     lo, hi = allv.min(0), allv.max(0)
     ctr = (lo + hi) / 2
     nf = NifFile()
-    nf.initialize("SKYRIMSE", path, root_type="BSFadeNode", root_name=os.path.basename(path))
-    node = nf.add_node(piece.capitalize() + "GO", tbuf(np.eye(3), [0, 0, 0]), parent=nf.root)
+    nf.initialize("SKYRIMSE", path, root_type="BSFadeNode", root_name=piece.capitalize() + "GO")
+    node = nf.rootNode
     for name, d in shapes:
         X = d["V"] - ctr
         uvs = [(float(u), float(1.0 - v)) for u, v in d["UV"]]

@@ -1,6 +1,6 @@
 r"""Close-up renders of the hands and shoulders on one body, from a fit folder (default the current fit).
 
-py -3 closeup.py <himbo|cbbe> <out prefix> [--fit <fit dir>] [--engine CYCLES|WORKBENCH] [--what hands,shoulders,clasp,cloak,legs,knee]
+py -3 closeup.py <himbo|cbbe> <out prefix> [--fit <fit dir>] [--engine CYCLES|WORKBENCH] [--what hands,shoulders,shoulderside,clasp,cloak,legs,knee,rear]
 Writes <out prefix>_<what>.jpg sheets (front / side / back / three-quarter), body + the piece(s) for that region.
 """
 import os
@@ -13,8 +13,9 @@ import common as C
 import proof
 
 REGION = {"hands": (["gauntlets"], "R"), "shoulders": (["pauldrons", "cuirass"], None),
-          "clasp": (["cloak", "cuirass", "pauldrons"], None), "cloak": (["cloak", "cuirass", "pauldrons"], None),
-          "legs": (["boots", "cuirass"], None), "knee": (["boots"], "R")}
+          "clasp": (["cloak", "cuirass", "pauldrons"], None), "cloak": (["cloak", "cuirass", "pauldrons", "boots"], None),
+          "legs": (["boots", "cuirass"], None), "knee": (["boots"], "R"),
+          "rear": (["cuirass", "boots"], None), "shoulderside": (["pauldrons", "cuirass"], None)}
 
 
 def main(argv):
@@ -52,6 +53,14 @@ def main(argv):
             tgt = [11.0, -1.0, 40.0]
             ext = 42.0
             views = ["front", "side", "back", "three"]
+        elif what == "rear":                    # the hips from behind, without the cloak (rear fauld)
+            tgt = [0.0, -2.0, 66.0]
+            ext = 48.0
+            views = ["back", "side", "three", "left"]
+        elif what == "shoulderside":            # the pauldron from the side: lames down the outside of the arm
+            tgt = [0.0, -3.0, 100.0]
+            ext = 40.0
+            views = ["side", "left", "front", "back"]
         elif what == "cloak":
             tgt = [0.0, -4.0, 85.0]
             ext = 80.0

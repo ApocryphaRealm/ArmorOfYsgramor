@@ -12,10 +12,10 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 SPINE2 = "NPC Spine2 [Spn2]"
-COLS = [-110.0, -55.0, 0.0, 55.0, 110.0]       # degrees round the body, 0 = straight behind
+N_COLS = 5               # spread evenly over the cape's own width (angle round the body, 0 = straight behind)
 N_ROWS = 5
-TOP_Z = 106.0           # first (kinematic) row
-BLEND = (103.0, 108.0)  # body weights above BLEND[1], cape weights below BLEND[0]
+TOP_DROP = 4.0            # first (kinematic) row this far below the cape's top edge
+BLEND_DROP = (6.0, 1.5)   # spine weights above top - BLEND_DROP[1], cape weights below top - BLEND_DROP[0]
 CENTRE = np.array([0.0, -2.0])
 
 
@@ -29,17 +29,37 @@ def theta(V):
 
 
 def rig(V, F, ref, wi, ww, names):
-    th = theta(V)
+    """(owner, 2026-12-06 21:48) the cloak hangs from the upper back only, so the chains are spread over its own width
+    (1.0.0 put two of the five round at the front of the chest, at +-110 degrees). The band above the first row keeps
+    the body's spine weights, so the top edge rides the upper back with or without physics."""
+    th0 = theta(V)
+    top = V[:, 2].max()
     zb = V[:, 2].min() + 1.0
+    TOP_Z = top - TOP_DROP
+    BLEND = (top - BLEND_DROP[0], top - BLEND_DROP[1])
     rows = np.linspace(TOP_Z, zb, N_ROWS)
+    # the cape narrows towards its top: a column is a FRACTION of the cape's angular width at each height, so the five
+    # chains stay apart at the top row too (a fixed angle put two top bones within a unit of each other)
+    zs = np.linspace(zb - 1.0, top, 40)
+    ea, eb = [], []
+    for z in zs:
+        m = np.abs(V[:, 2] - z) < 2.5
+        ea.append(np.percentile(th0[m], 3) if m.sum() > 5 else np.nan)
+        eb.append(np.percentile(th0[m], 97) if m.sum() > 5 else np.nan)
+    ea, eb = np.array(ea), np.array(eb)
+    ok = ~np.isnan(ea)
+    ea, eb = np.interp(zs, zs[ok], ea[ok]), np.interp(zs, zs[ok], eb[ok])
+    a_z, b_z = np.interp(V[:, 2], zs, ea), np.interp(V[:, 2], zs, eb)
+    th = (th0 - a_z) / np.maximum(b_z - a_z, 1e-6)           # 0 .. 1 across the cape
+    COLS = list(np.linspace(0.08, 0.92, N_COLS))
     bones = []
     pos = {}
     for c, tc in enumerate(COLS):
         for r, zr in enumerate(rows):
-            m = (np.abs(th - tc) < 15) & (np.abs(V[:, 2] - zr) < 2.5)
+            m = (np.abs(th - tc) < 0.08) & (np.abs(V[:, 2] - zr) < 2.5)
             if m.sum() < 3:
-                m = (np.abs(th - tc) < 30) & (np.abs(V[:, 2] - zr) < 5)
-            p = V[m].mean(0) if m.any() else V[np.argmin(np.abs(th - tc) + np.abs(V[:, 2] - zr))]
+                m = (np.abs(th - tc) < 0.15) & (np.abs(V[:, 2] - zr) < 5)
+            p = V[m].mean(0) if m.any() else V[np.argmin(np.abs(th - tc) * 50 + np.abs(V[:, 2] - zr))]
             pos[(c, r)] = p
             bones.append((bone_name(c, r), p, SPINE2 if r == 0 else bone_name(c, r - 1), r == 0))
     # cape weights: linear between the two bracketing rows and the two nearest columns
@@ -72,7 +92,7 @@ def rig(V, F, ref, wi, ww, names):
     return bones, order, w4, allnames
 
 
-def proxy(ref, cell=3.0, armour=None, inset=0.2):
+def proxy(ref, cell=3.0, armour=None, inset=1.0):
     """VirtualBody: the body's torso, hips, thighs, legs and upper arms clustered to `cell` units. With `armour` (points
     of the fitted cuirass, pauldrons and greaves) every torso / hip / thigh vertex of the proxy is moved out to the ARMOURED
     outline (the outermost of body and armour in its height-angle bin, less `inset`), so the cloak collides with the
@@ -150,14 +170,16 @@ def write_xml(path, bones):
           '\t\t<linearDamping x="0" y="0" z="0"/>', '\t\t<angularDamping x="0" y="0" z="0"/>',
           '\t\t<linearEquilibrium x="0" y="0" z="0"/>', '\t\t<angularEquilibrium x="0" y="0" z="0"/>',
           '\t</generic-constraint-default>']
-    for c in range(len(COLS)):
+    for c in range(N_COLS):
         L.append('\t<constraint-group>')
         for r in range(1, N_ROWS):
             L.append('\t\t<generic-constraint bodyA="%s" bodyB="%s"></generic-constraint>' % (bone_name(c, r), bone_name(c, r - 1)))
         L.append('\t</constraint-group>')
-    L += ['\t<per-triangle-shape name="Ysgramor Cloak">', '\t\t<margin>0.4</margin>', '\t\t<penetration>0.5</penetration>',
+    # margins as in the Sons of Skyrim cape (cape 1, body 0.1). 1.0.0 had 0.4 + 1 with the cloak only 1.0 off the
+    # body, so the cloak started the simulation already inside the collision margin everywhere it touched the back.
+    L += ['\t<per-triangle-shape name="Ysgramor Cloak">', '\t\t<margin>1</margin>', '\t\t<penetration>0.5</penetration>',
           '\t\t<tag>YsgCloak</tag>', '\t\t<no-collide-with-tag>YsgCloak</no-collide-with-tag>', '\t</per-triangle-shape>',
-          '\t<per-triangle-shape name="VirtualBody">', '\t\t<margin>1</margin>', '\t\t<penetration>0.5</penetration>',
+          '\t<per-triangle-shape name="VirtualBody">', '\t\t<margin>0.1</margin>', '\t\t<penetration>0.5</penetration>',
           '\t\t<tag>VirtualBody</tag>', '\t\t<no-collide-with-tag>VirtualBody</no-collide-with-tag>',
           '\t\t<no-collide-with-tag>VirtualGround</no-collide-with-tag>', '\t</per-triangle-shape>', '</system>', '']
     with open(path, "w", encoding="utf-8", newline="\r\n") as f:

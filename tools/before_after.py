@@ -2,7 +2,7 @@ r"""Before / after sheets for a fit revision: old on the LEFT, new on the RIGHT.
 
 py -3 before_after.py <before proof dir> <tag>
   writes proof\compare_<tag>_<body>_set.jpg   - the full set, rows front / side / back, columns before | after
-         proof\compare_<tag>_<body>_closeups.jpg - one row per close-up region (hands, shoulders, clasp, legs, knee):
+         proof\compare_<tag>_<body>_closeups.jpg - one row per close-up region (cloak, shoulderside, shoulders, rear, hands, legs, knee):
                                                before sheet | after sheet
 Inputs: <before dir>\<body>_set.jpg (the earlier proof sheets), proof\<body>_set.jpg (current), and the close-up
 sheets proof\before_<body>_<what>.jpg / proof\after_<body>_<what>.jpg written by closeup.py.
@@ -58,7 +58,7 @@ def main(before_dir, tag):
                          labelled(b, "AFTER (fit revision) - %s %s" % (body.upper(), v), (40, 100, 50))])
         grid(rows, os.path.join(C.PROOF, "compare_%s_%s_set.jpg" % (tag, body)))
         rows = []
-        for what in ("hands", "shoulders", "clasp", "legs", "knee"):
+        for what in ("cloak", "shoulderside", "shoulders", "rear", "hands", "legs", "knee"):
             a = os.path.join(C.PROOF, "before_%s_%s.jpg" % (body, what))
             b = os.path.join(C.PROOF, "after_%s_%s.jpg" % (body, what))
             if not (os.path.isfile(a) and os.path.isfile(b)):

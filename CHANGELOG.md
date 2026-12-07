@@ -18,10 +18,17 @@
 - Gauntlets: the hand now sits on the hand. The model's closed fist covered the wrist while the body's open hand
   hung below it; the gauntlet is now a leather glove shaped as the body's own hand, weighted to the hand and finger
   bones, under the original cuff.
-- Pauldrons cap the shoulders, their face pointing out to each side and angled back, following the upper arm,
-  instead of lying flat on the front of the chest.
-- Cloak: hangs outside the cuirass, pauldrons and greaves with a clear gap, its clasp resting on the shoulders and
-  upper chest instead of round the neck, with less distortion of the mantle; the cloak is longer (to the knee).
-  Its SMP collision body now follows the armoured outline, so it cannot fall back inside the armour.
+- Pauldrons cap the shoulders and follow the upper arm, their layered plates running down the outside of the arm
+  from shoulder to elbow instead of lying flat on the front of the chest.
+- Cloak: hangs from the upper back behind the pauldrons, to below the knee, instead of being draped over the
+  shoulders and round the neck. It is the model's own back panel at one uniform scale, moved as a whole to clear the
+  armour - nothing is stretched. Its SMP collision body follows the armoured outline.
+- Cloak physics (first in-game test): the cloak no longer collapses into a twisted flap at the hip. It started the
+  simulation inside the body's collision margin; it now starts at least 2 units clear, with the collision margins of
+  a known-working FSMP cape, and its five bone chains spread across its own width at the back instead of two of them
+  sitting in front of the chest.
+- Armor: a rear fauld of three leather tassets, matching the front panel, now covers the buttocks.
+- Dropped pieces fall to the ground: the ground models carry their collision on the root node, as the game's own
+  armour ground models do, instead of floating where they were dropped.
 - Greaves: the knee cop sits on the knee and the thigh plate runs up the thigh to the hip, weighted to thigh, calf
   and foot so the leg bends at the knee.
