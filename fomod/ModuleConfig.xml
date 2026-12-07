@@ -15,7 +15,7 @@
 							<files>
 								<folder source="PBR" destination="" priority="0" />
 							</files>
-							<typeDescriptor><type name="Optional" /></typeDescriptor>
+							<typeDescriptor><type name="Recommended" /></typeDescriptor>
 						</plugin>
 						<plugin name="Standard textures">
 							<description>Ordinary diffuse, normal and environment-mask textures that work in any game, with or without Community Shaders. Male meshes are fitted to HIMBO, female meshes to CBBE 3BA, with BodySlide projects for both.</description>
@@ -23,7 +23,7 @@
 							<files>
 								<folder source="Standard" destination="" priority="0" />
 							</files>
-							<typeDescriptor><type name="Recommended" /></typeDescriptor>
+							<typeDescriptor><type name="Optional" /></typeDescriptor>
 						</plugin>
 					</plugins>
 				</group>
