@@ -15,7 +15,7 @@ from fit import groups_of, push_out, radial_fit, weights
 
 HEAD = "NPC Head [Head]"
 BOOT = dict(kmax=1.7, crotch_z=56.0, inner_x=-1.0)
-CLOAK = dict(clr=2.5, cell=1.5, tilts=(-14.0, 14.0, 1.0), mid_x=9.0)
+CLOAK = dict(clr=2.5, cell=1.5, tilts=(-14.0, 14.0, 1.0), mid_x=9.0, drape_clr=1.3, side_clr=2.3, pin=3.0, iters=2000, env_sigma=4.0)
 FAULD = dict(front_top=73.5, front_y=4.0, axis_z=62.0, back_top=79.0, scale=1.3, side_deg=36.0, clr_mid=1.3, clr_side=0.8,
              radius=3.0)
 GLOVE = dict(cut=-1.0, glove_up=3.0, glove_off=0.3, glove_uv="leather", min_frag=0.02)
@@ -143,6 +143,106 @@ def rigid_clear(V, B, P):
         t, -need, np.nanmin(gap[has]), P["clr"], ", ".join(prof))
 
 
+def ymin_grid(B, c):
+    """back-most (smallest y) obstacle point per (x, z) cell of size c, dilated by one cell; NaN where there is none"""
+    ix = np.floor(B[:, 0] / c).astype(int)
+    iz = np.floor(B[:, 2] / c).astype(int)
+    x0, z0 = ix.min() - 2, iz.min() - 2
+    G = np.full((ix.max() - x0 + 3, iz.max() - z0 + 3), np.inf)
+    for dx in (-1, 0, 1):
+        for dz in (-1, 0, 1):
+            np.minimum.at(G, (ix - x0 + dx, iz - z0 + dz), B[:, 1])
+    G[np.isinf(G)] = np.nan
+
+    def look(X):
+        i = np.floor(X[:, 0] / c).astype(int) - x0
+        k = np.floor(X[:, 2] / c).astype(int) - z0
+        ok = (i >= 0) & (i < G.shape[0]) & (k >= 0) & (k < G.shape[1])
+        out = np.full(len(X), np.nan)
+        out[ok] = G[i[ok], k[ok]]
+        return out
+    return look
+
+
+def drape_bend(V, F, B, P):
+    """Hang the cloak panel ON the back like cloth (Main Agent review, 2026-12-06: hung rigidly it stood off the back
+    like a sign, flared 18 units behind the calves). Bending is allowed, stretching is not:
+    1. the panel's spine (the middle of its inner face, smoothed) is re-hung on a new curve of the SAME arc length that
+       follows the armour's back-most outline less P["drape_clr"] down to its most protruding point and falls
+       straight down below it - the lower envelope a hanging cloth takes. Each horizontal level of the panel moves
+       with its spine point (a bend along horizontal lines);
+    2. then a cloth relaxation restores every edge to its length in the uniformly scaled panel (position-based, the
+       way cloth solvers do it), with the top band pinned on the back and every vertex kept P["side_clr"] behind the
+       armour, so the sides curl round where they meet it instead of cutting in.
+    The report carries the edge-length check."""
+    look = ymin_grid(B, P["cell"])
+    z0 = V[:, 2].copy()
+    top, bot = z0.max(), z0.min()
+    mid = np.abs(V[:, 0]) < P["mid_x"]
+    lv = np.arange(np.floor(bot), np.ceil(top) + 1.0, 1.0)
+    my = np.array([V[mid & (np.abs(z0 - z) < 0.75), 1].max() if (mid & (np.abs(z0 - z) < 0.75)).any() else np.nan
+                   for z in lv])
+    ok = ~np.isnan(my)
+    spine = np.poly1d(np.polyfit(lv[ok], my[ok], 3))                     # smooth inner face down the middle
+    ys = spine(lv)
+    seg = np.hypot(np.diff(ys), np.diff(lv))
+    s_of = np.concatenate([[0.0], np.cumsum(seg[::-1])])[::-1]          # arc length from the top
+    zt = np.arange(top, top - 1.6 * (top - bot) - 2.0, -0.25)
+    xs = np.arange(-P["mid_x"], P["mid_x"] + 0.01, P["cell"])
+    req = np.array([np.nanmin(look(np.stack([xs, np.zeros_like(xs), np.full_like(xs, z)], 1)))
+                    if np.isfinite(look(np.stack([xs, np.zeros_like(xs), np.full_like(xs, z)], 1))).any() else np.nan
+                    for z in zt]) - P["drape_clr"]
+    okr = ~np.isnan(req)
+    req = np.interp(zt, zt[okr][::-1], req[okr][::-1])
+    env = np.minimum.accumulate(req)                                    # straight down below the protrusions
+    from scipy.ndimage import gaussian_filter1d
+    env = gaussian_filter1d(env, P["env_sigma"] / 0.25, mode="nearest")   # round the corners: a cloth bends, it does not crease
+    S = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(env), np.diff(zt)))])
+    s_v = np.interp(z0, lv, s_of)
+    W = V.copy()
+    # each level turns with its spine point by the change of the spine's slope (the kinematics of a bend), so the
+    # parts of the panel that face sideways turn in their own plane instead of being sheared
+    ang_old = np.arctan(np.polyder(spine)(z0))                          # spine lean from vertical, old
+    dydz_new = np.gradient(env, zt)
+    ang_new = np.arctan(np.interp(s_v, S, dydz_new))
+    da = ang_new - ang_old
+    off = V[:, 1] - spine(z0)                                           # offset from the spine, along y
+    W[:, 1] = np.interp(s_v, S, env) + off * np.cos(da)
+    W[:, 2] = np.interp(s_v, S, zt) - off * np.sin(da)
+    # cloth relaxation back to the panel's own edge lengths
+    E = np.unique(np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), 1), axis=0)
+    L = np.linalg.norm(V[E[:, 1]] - V[E[:, 0]], axis=1)
+    pin = z0 > top - P["pin"]
+    Wp = W[pin].copy()
+    cnt = np.bincount(E.ravel(), minlength=len(V)).astype(float)[:, None]
+    for it in range(P["iters"]):
+        d = W[E[:, 1]] - W[E[:, 0]]
+        ln = np.linalg.norm(d, axis=1)
+        corr = ((ln - L) / np.maximum(ln, 1e-9))[:, None] * d * 0.5
+        acc = np.zeros_like(W)
+        np.add.at(acc, E[:, 0], corr)
+        np.add.at(acc, E[:, 1], -corr)
+        W += 1.6 * acc / np.maximum(cnt, 1)
+        lim = look(W)
+        bad = np.isfinite(lim) & (W[:, 1] > lim - P["side_clr"])
+        W[bad, 1] = lim[bad] - P["side_clr"]
+        W[pin] = Wp
+    d = W[E[:, 1]] - W[E[:, 0]]
+    r = np.linalg.norm(d, axis=1) / np.maximum(L, 1e-9)
+    r = r[L > 1e-3]
+    lim = look(W)
+    gap = np.where(np.isfinite(lim), lim - W[:, 1], np.inf)
+    prof = []
+    for z in (110, 100, 90, 80, 70, 60, 50, 40):
+        m = (np.abs(W[:, 0]) < P["mid_x"]) & (np.abs(W[:, 2] - z) < 2) & np.isfinite(gap)
+        prof.append("z%d %.1f" % (z, gap[m].min() if m.any() else np.nan))
+    return W, ("cloak drape: spine re-hung on the armour's back outline (clearance %.1f) and straight down below it, "
+               "then relaxed to its own edge lengths (%d iterations); top z %.1f, hem z %.1f; edge length / panel's: "
+               "median %.4f, 99%% within %.3f..%.3f, min %.3f max %.3f; min gap to the armour %.2f; gap down the middle "
+               "%s" % (P["drape_clr"], P["iters"], W[:, 2].max(), W[:, 2].min(), np.median(r), np.percentile(r, 0.5),
+                       np.percentile(r, 99.5), r.min(), r.max(), gap.min(), ", ".join(prof)))
+
+
 def V_ref_torso(ref):
     return ref["V"][body_sel(ref, ["torso"])]
 
@@ -190,12 +290,12 @@ def fit_piece(piece, body, ref, done):
             # body, cuirass (with its rear fauld), pauldrons and greaves in its (x, z) cell by CLOAK["clr"]. The tilt
             # that leaves the smallest gap down the middle of the back wins. 1.0.x pushed every vertex out on its own
             # (hull_push), which is what stretched it.
-            obs = [V_ref[body_sel(ref, ["torso", "thigh", "leg"], zmin=20)], V_ref[body_sel(ref, ["arm"], zmin=98)]]
+            obs = [V_ref[body_sel(ref, ["torso", "thigh", "leg"], zmin=20)], V_ref[body_sel(ref, ["arm"], zmin=85)]]
             for other in ("cuirass", "pauldrons", "boots"):
                 if other in done:
                     obs += [d["v"] for d in done[other].values()]
             B = np.concatenate(obs)
-            V, msg = rigid_clear(V, B, CLOAK)
+            V, msg = drape_bend(V, F, B, CLOAK)
             rep.append(msg)
             names, wi, ww = weights(V, ref, allow(["torso"]))
         elif piece == "gauntlets":

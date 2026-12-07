@@ -92,7 +92,7 @@ def rig(V, F, ref, wi, ww, names):
     return bones, order, w4, allnames
 
 
-def proxy(ref, cell=3.0, armour=None, inset=1.0):
+def proxy(ref, cell=3.0, armour=None, inset=2.0):
     """VirtualBody: the body's torso, hips, thighs, legs and upper arms clustered to `cell` units. With `armour` (points
     of the fitted cuirass, pauldrons and greaves) every torso / hip / thigh vertex of the proxy is moved out to the ARMOURED
     outline (the outermost of body and armour in its height-angle bin, less `inset`), so the cloak collides with the
