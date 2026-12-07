@@ -20,7 +20,7 @@ from PIL import Image
 
 import common as C
 
-PIECES = ["helmet", "cuirass", "gauntlets", "boots", "pauldrons", "cloak"]
+PIECES = ["helmet", "cuirass", "gauntlets", "boots", "pauldrons", "cloak", "undersuit", "brooch"]   # + the two made by layers.py
 TEXCONV = [os.environ.get("TEXCONV", ""), r"D:\Modlists\Njordlinger\tools\Skyking Toolkit\runtime\texconv.exe"]
 
 

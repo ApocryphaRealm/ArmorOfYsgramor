@@ -280,7 +280,7 @@ def obnd(piece):
     sys.path.insert(0, HERE)
     import common as C
     vs = []
-    for sd in "RLC":
+    for sd in C.SIDES:
         p = os.path.join(C.FIT, "himbo", "%s_%s.npz" % (piece, sd))
         if os.path.isfile(p):
             vs.append(np.load(p)["v"])

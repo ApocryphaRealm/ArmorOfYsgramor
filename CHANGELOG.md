@@ -30,5 +30,15 @@
 - Armor: a rear fauld of three leather tassets, matching the front panel, now covers the buttocks.
 - Dropped pieces fall to the ground: the ground models carry their collision on the root node, as the game's own
   armour ground models do, instead of floating where they were dropped.
+- Armor: black leather sleeves and trousers under the plate, part of the chest piece and weighted exactly as the body
+  under them, so no bare skin shows on the arms, hips, thighs or between the legs; the sleeves run down into the
+  gauntlets' cuffs and the trousers into the greaves. The skin under the leather is no longer drawn.
+- Pauldrons: the upper arm now sits inside the stack of lames - the plates are drawn in round the arm, level by
+  level, instead of standing out beside it.
+- Gauntlets: the cuff runs further up the forearm to meet the sleeve, and steel plates on the back of the hand and
+  on every finger segment, each bound to its own finger bone, so the fingers bend joint by joint.
+- Cloak: fastened by two round silver brooches with a band of blue runes on the front of the chest, a leather strap
+  from each top corner of the cloak over the shoulder to its brooch; the cloak still hangs straight down the back
+  from under the pauldrons, unstretched.
 - Greaves: the knee cop sits on the knee and the thigh plate runs up the thigh to the hip, weighted to thigh, calf
   and foot so the leg bends at the knee.

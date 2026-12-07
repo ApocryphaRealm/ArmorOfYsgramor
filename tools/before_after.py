@@ -1,8 +1,8 @@
 r"""Before / after sheets for a fit revision: old on the LEFT, new on the RIGHT.
 
-py -3 before_after.py <before proof dir> <tag>
+py -3 before_after.py <before proof dir> <tag> ["<label of the before column>"]
   writes proof\compare_<tag>_<body>_set.jpg   - the full set, rows front / side / back, columns before | after
-         proof\compare_<tag>_<body>_closeups.jpg - one row per close-up region (cloak, shoulderside, shoulders, rear, hands, legs, knee):
+         proof\compare_<tag>_<body>_closeups.jpg - one row per close-up region (clasp, cloak, shoulderside, shoulders, sleeve, hands, legs, rear, knee):
                                                before sheet | after sheet
 Inputs: <before dir>\<body>_set.jpg (the earlier proof sheets), proof\<body>_set.jpg (current), and the close-up
 sheets proof\before_<body>_<what>.jpg / proof\after_<body>_<what>.jpg written by closeup.py.
@@ -48,17 +48,17 @@ def grid(rows, out):
     print(out)
 
 
-def main(before_dir, tag):
+def main(before_dir, tag, before_label="1.0.0 as tested"):
     for body in ("himbo", "cbbe"):
         old = panels(os.path.join(before_dir, "%s_set.jpg" % body), 3)
         new = panels(os.path.join(C.PROOF, "%s_set.jpg" % body), 3)
         rows = []
         for v, a, b in zip(("front", "side", "back"), old, new):
-            rows.append([labelled(a, "BEFORE (1.0.0 as tested) - %s %s" % (body.upper(), v), (120, 40, 40)),
+            rows.append([labelled(a, "BEFORE (%s) - %s %s" % (before_label, body.upper(), v), (120, 40, 40)),
                          labelled(b, "AFTER (fit revision) - %s %s" % (body.upper(), v), (40, 100, 50))])
         grid(rows, os.path.join(C.PROOF, "compare_%s_%s_set.jpg" % (tag, body)))
         rows = []
-        for what in ("cloak", "shoulderside", "shoulders", "rear", "hands", "legs", "knee"):
+        for what in ("clasp", "cloak", "shoulderside", "shoulders", "sleeve", "hands", "legs", "rear", "knee"):
             a = os.path.join(C.PROOF, "before_%s_%s.jpg" % (body, what))
             b = os.path.join(C.PROOF, "after_%s_%s.jpg" % (body, what))
             if not (os.path.isfile(a) and os.path.isfile(b)):
@@ -73,4 +73,4 @@ def main(before_dir, tag):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2])
+    main(*sys.argv[1:4])

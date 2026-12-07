@@ -11,6 +11,7 @@ from scipy.spatial import cKDTree
 
 import common as C
 import fit
+import layers
 from fit import groups_of, push_out, radial_fit, weights
 
 HEAD = "NPC Head [Head]"
@@ -18,7 +19,14 @@ BOOT = dict(kmax=1.7, crotch_z=56.0, inner_x=-1.0)
 CLOAK = dict(clr=2.5, cell=1.5, tilts=(-14.0, 14.0, 1.0), mid_x=9.0, drape_clr=1.3, side_clr=2.3, pin=3.0, iters=2000, env_sigma=4.0)
 FAULD = dict(front_top=73.5, front_y=4.0, axis_z=62.0, back_top=79.0, scale=1.3, side_deg=36.0, clr_mid=1.3, clr_side=0.8,
              radius=3.0)
-GLOVE = dict(cut=-1.0, glove_up=3.0, glove_off=0.3, glove_uv="leather", min_frag=0.02)
+GLOVE = dict(cut=-1.0, glove_up=3.0, glove_off=0.45, glove_uv="leather", min_frag=0.02, cuff_top=12.5)
+PAULDRON = dict(z0=4.0, top_gap=3.0, clr_min=0.7, clr_max=1.6, kmin=0.4)
+FASTEN = dict(neck_z=117.0, brooch_x=7.5, brooch_z=106.0, brooch_r=2.2, back_x=9.5, back_drop=2.0, clr=0.35, centre=(-3.0, 104.0),
+              width=4.0, stations=48, across=4, uv_scale=0.08)
+# black leather sleeves and trousers under the armour (owner, 2026-12-06 22:12), part of the cuirass (slot 32)
+UNDER = dict(neck_z=116.0, leg_z=17.0, boot_gap=0.6, wrist_up=1.0, off=0.25, uv_scale=0.08)
+# steel plates on the back of the hand and on each finger segment, one bone each, so the fingers articulate
+PLATES = dict(shrink=0.86, wrist_gap=1.0, dorsal=0.2, lift=0.95, lift_in=0.5, uv_scale=0.35)
 
 
 def slice_centers(B, zs, half=1.5):
@@ -243,6 +251,44 @@ def drape_bend(V, F, B, P):
                        np.percentile(r, 99.5), r.min(), r.max(), gap.min(), ", ".join(prof)))
 
 
+def clear_undersuit(V, done, clr, radius=1.0):
+    """push armour vertices out of the undersuit (cuirass_U) where they lie over its INSIDE (not past its open edges
+    at the wrist, neck and ankle): returns V, vertices inside before, after"""
+    U = done.get("cuirass", {}).get("U")
+    if U is None:
+        U = done.get("cuirass", {}).get("cuirass_U.npz")
+    if U is None:
+        return V, 0, 0
+    Uv, Uf = U["v"], U["f"]
+    wid = layers.weld_ids(Uv)                  # seams of the body are not edges of the suit
+    Wf = wid[Uf]
+    E = np.sort(np.concatenate([Wf[:, [0, 1]], Wf[:, [1, 2]], Wf[:, [2, 0]]]), 1)
+    _, inv, cnt = np.unique(E, axis=0, return_inverse=True, return_counts=True)
+    ew = np.zeros(wid.max() + 1, bool)
+    ew[E[cnt[inv.ravel()] == 1].ravel()] = True
+    edge = ew[wid]
+    near = cKDTree(Uv[edge]).query(V)[0] if edge.any() else np.full(len(V), 1e9)
+    sel = np.where(near > 2.0)[0]
+    if not len(sel):
+        return V, 0, 0
+    Vs, b0, b1, _ = push_out(V[sel], Uv, armour_normals(Uv, Uf), clr, radius=radius)
+    V = V.copy()
+    V[sel] = Vs
+    return V, b0, b1
+
+
+def exact_weights(ref, src, allowed_fn):
+    """the body's own weights at body vertices src (layers made from the body surface), top 4, renormalised"""
+    ok = np.array([allowed_fn(b) for b in ref["bones"]])
+    names = [b for b, o in zip(ref["bones"], ok) if o]
+    Wg = ref["W"][src][:, ok]
+    top = np.argsort(-Wg, 1)[:, :4]
+    tw = np.take_along_axis(Wg, top, 1)
+    tw[tw < 0.01] = 0
+    tw /= np.maximum(tw.sum(1, keepdims=True), 1e-9)
+    return names, top, tw
+
+
 def V_ref_torso(ref):
     return ref["V"][body_sel(ref, ["torso"])]
 
@@ -283,6 +329,22 @@ def fit_piece(piece, body, ref, done):
             rep.append(msg)
             names, wi, ww = weights(V, ref, allow(["torso", "thigh", "arm"]), sym_below=(70, 52, 9.0))
             # arm bones only where the vest reaches over the shoulder
+            # the undersuit: its own shape (own texture set), weighted exactly as the body under it
+            layers.leather_textures()
+            Vu, Fu, Lu, src = layers.undersuit(ref, UNDER)
+            if "boots" in done:                       # under the greaves the leg is the greave's: no leather there
+                bv = np.concatenate([d["v"] for d in done["boots"].values()])
+                dk = cKDTree(bv).query(Vu)[0]
+                kt = ~(dk[Fu] < UNDER["boot_gap"]).any(1)
+                used = np.unique(Fu[kt])
+                rm = -np.ones(len(Vu), int)
+                rm[used] = np.arange(len(used))
+                Vu, Fu, Lu, src = Vu[used], rm[Fu[kt]], Lu[kt], src[used]
+                rep.append("undersuit: %d triangles left out where a greave lies within %.1f of it" % ((~kt).sum(), UNDER["boot_gap"]))
+            nu, wu, wwu = exact_weights(ref, src, allow(["torso", "thigh", "arm", "leg", "hand", "foot"]))
+            out["U"] = dict(v=Vu, f=Fu, luv=Lu, wi=wu, ww=wwu, names=nu, part=np.full(len(Fu), 32), src=src)
+            rep.append("undersuit: %d triangles (sleeves to %.1f above the wrist, trousers down to z %.0f), off %.2f" % (
+                len(Fu), UNDER["wrist_up"], UNDER["leg_z"], UNDER["off"]))
         elif piece == "cloak":
             # Hung from the upper back BEHIND the pauldrons, to below the knee, NOT stretched (owner, 2026-12-06
             # 21:48). place_cloak kept Meshy's back panel at a uniform scale; here it is only moved RIGIDLY: a tilt
@@ -298,6 +360,44 @@ def fit_piece(piece, body, ref, done):
             V, msg = drape_bend(V, F, B, CLOAK)
             rep.append(msg)
             names, wi, ww = weights(V, ref, allow(["torso"]))
+            # fastening: a strap from each top corner over the shoulder to a brooch on the chest (under the pauldrons)
+            layers.brooch_textures()
+            cu = [d for d in done["cuirass"].values()]
+            cuV = np.concatenate([d["v"] for d in cu])
+            cuN = np.concatenate([armour_normals(d["v"], d["f"]) for d in cu])
+            obs = np.concatenate([cuV, V_ref[body_sel(ref, ["torso"], zmin=95, zmax=FASTEN["neck_z"])], V])
+            SV, SF, SL, BV, BF, BL = [], [], [], [], [], []
+            for sg in (1, -1):
+                xf = sg * FASTEN["brooch_x"]
+                near = (np.abs(cuV[:, 0] - xf) < 0.8) & (np.abs(cuV[:, 2] - FASTEN["brooch_z"]) < 0.8)
+                yf = cuV[near, 1].max()
+                fr = near & (cuV[:, 1] > yf - 0.6)
+                nrm = cuN[fr].mean(0)
+                nrm /= np.linalg.norm(nrm)
+                p_front = np.array([xf, yf, FASTEN["brooch_z"]]) + nrm * FASTEN["clr"]
+                # on the cape's top edge, no further out than its corner (less half the strap)
+                band = V[V[:, 2] > V[:, 2].max() - FASTEN["back_drop"] - 3.0]
+                edge = min(band[:, 0].max(), -band[:, 0].min())          # the same on both sides
+                xb = sg * min(FASTEN["back_x"], edge - FASTEN["width"] / 2)
+                ztop = V[np.abs(V[:, 0] - xb) < 1.0, 2].max()
+                zb = ztop - FASTEN["back_drop"]
+                cb = np.where(np.abs(V[:, 0] - xb) < 1.5)[0]
+                cb = cb[np.argsort(np.abs(V[cb, 2] - zb))[:6]]                # the cape's outer face at that height
+                p_back = np.array([xb, V[cb, 1].min() - FASTEN["clr"], zb])
+                v, f, l = layers.strap(p_back, p_front, obs, FASTEN)
+                SF.append(f + sum(len(x) for x in SV))
+                SV.append(v)
+                SL.append(l)
+                v, f, l = layers.brooch(p_front + nrm * 0.12, nrm, np.array([0, 0, 1.0]), FASTEN["brooch_r"])
+                BF.append(f + sum(len(x) for x in BV))
+                BV.append(v)
+                BL.append(l)
+                rep.append("%s strap from the cape's top (%.1f %.1f %.1f) over the shoulder to a brooch at (%.1f %.1f %.1f)" % (
+                    "R" if sg > 0 else "L", *p_back, *p_front))
+            for key, VV, FF, LL in (("S", SV, SF, SL), ("B", BV, BF, BL)):
+                Vx, Fx, Lx = np.concatenate(VV), np.concatenate(FF), np.concatenate(LL)
+                nx, wx, wwx = weights(Vx, ref, allow(["torso"]))
+                out[key] = dict(v=Vx, f=Fx, luv=Lx, wi=wx, ww=wwx, names=nx, part=np.full(len(Fx), 46))
         elif piece == "gauntlets":
             n = ref["nodes"]
             el = n["NPC %s Forearm [%sLar]" % (sd, sd)]["trans"]
@@ -306,13 +406,21 @@ def fit_piece(piece, body, ref, done):
             bi = body_sel(ref, ["hand", "arm"], side=sgn)
             Bl = (V_ref[bi] - wr) @ R.T
             Vl = (V - wr) @ R.T
-            zs = np.arange(-16, 14, 1.0)
+            # longer up the forearm (owner, 2026-12-06 22:12): the cuff above the wrist is stretched along the arm
+            top = Vl[:, 2].max()
+            k = GLOVE["cuff_top"] / top
+            Vl[:, 2] = np.where(Vl[:, 2] > 0, Vl[:, 2] * k, Vl[:, 2])
+            rep.append("%s gauntlet cuff stretched x%.2f along the forearm, top %.1f -> %.1f above the wrist" % (
+                sd, k, top, GLOVE["cuff_top"]))
+            zs = np.arange(-16, 16, 1.0)
             cf = slice_centers(Bl, zs, 1.0)
             Vl, kmin, kmax = radial_fit(Vl, Bl, cf, (-3, Vl[:, 2].max() - 0.5), 0.5, 1.4, kmin=0.8, kmax=1.6, dz=1.0, dang=15)
             V = Vl @ R + wr
             rep.append("%s gauntlet radial k %.2f..%.2f" % (sd, kmin, kmax))
             V, b0, b1, b2 = push_out(V, V_ref[bi], N_ref[bi], 0.3, radius=0.8)
             rep.append("%s gauntlet push: %d inside before, %d after" % (sd, b0, b1))
+            V, u0, u1 = clear_undersuit(V, done, 0.2, radius=0.8)
+            rep.append("%s gauntlet off the sleeve: %d inside before, %d after" % (sd, u0, u1))
             V, F, luv, src, msg = fit.glove(V, F, o["luv"], ref, sd, GLOVE)
             o["luv"] = luv
             part = np.full(len(F), fit.piece_partition(piece))
@@ -327,6 +435,21 @@ def fit_piece(piece, body, ref, done):
             tw[tw < 0.01] = 0
             tw /= np.maximum(tw.sum(1, keepdims=True), 1e-9)
             wi[g], ww[g] = top, tw
+            # steel plates, one bone each (knuckles, finger segments, back of the hand)
+            Vp, Fp, Lp, Bp = layers.hand_plates(ref, sd, PLATES, o["luv"])
+            for b in set(Bp):
+                if b not in names:
+                    names.append(b)
+            wip = np.zeros((len(Vp), 4), int)
+            wwp = np.zeros((len(Vp), 4))
+            wip[:, 0] = [names.index(b) for b in Bp]
+            wwp[:, 0] = 1.0
+            F = np.concatenate([F, Fp + len(V)])
+            V = np.concatenate([V, Vp])
+            o["luv"] = np.concatenate([o["luv"], Lp])
+            wi, ww = np.concatenate([wi, wip]), np.concatenate([ww, wwp])
+            part = np.full(len(F), fit.piece_partition(piece))
+            rep.append("%s hand plates: %d triangles on %d bones" % (sd, len(Fp), len(set(Bp))))
         elif piece == "boots":
             bi = body_sel(ref, ["leg", "foot", "thigh"], side=sgn)
             zs = np.arange(0, 80, 1.0)
@@ -357,6 +480,27 @@ def fit_piece(piece, body, ref, done):
             rep.append("%s boot push: %d inside before, %d after" % (sd, b0, b1))
             names, wi, ww = weights(V, ref, allow(["leg", "foot", "thigh"]))
         elif piece == "pauldrons":
+            # the arm INSIDE the stack of lames (owner, 2026-12-06 22:12: "the layered steel shoulder pieces are
+            # actually where the arms are"): in the upper arm's own frame (z from the elbow up to the shoulder) the
+            # lames are drawn in radially, per level and angle round the arm, until their inner face sits
+            # PAULDRON["clr"] off the arm (with its sleeve) - they wrap the outside of the deltoid and upper arm
+            n = ref["nodes"]
+            ua = n["NPC %s UpperArm [%sUar]" % (sd, sd)]["trans"]
+            fa = n["NPC %s Forearm [%sLar]" % (sd, sd)]["trans"]
+            R = frame_to(fa, ua - fa)
+            L = float(np.linalg.norm(ua - fa))
+            ba = body_sel(ref, ["arm"], side=sgn)
+            Bl = (V_ref[ba] - fa) @ R.T
+            Bl = Bl[(Bl[:, 2] > 0) & (Bl[:, 2] < L + 2)]
+            Vl = (V - fa) @ R.T
+            zs = np.arange(0, L + 2, 1.0)
+            cf = slice_centers(Bl, zs, 1.0)
+            zr = (PAULDRON["z0"], L - PAULDRON["top_gap"])
+            Vl, kmin, kmax = radial_fit(Vl, Bl, cf, zr, PAULDRON["clr_min"], PAULDRON["clr_max"], kmin=PAULDRON["kmin"],
+                                        kmax=1.3, dz=1.0, dang=15)
+            V = Vl @ R + fa
+            rep.append("%s pauldron wrapped on the arm: radial k %.2f..%.2f over %.1f..%.1f up from the elbow" % (
+                sd, kmin, kmax, zr[0], zr[1]))
             bi = np.concatenate([body_sel(ref, ["torso"], zmin=95), body_sel(ref, ["arm"], zmin=85)])
             obs_v = [V_ref[bi]]
             obs_n = [N_ref[bi]]
@@ -368,6 +512,8 @@ def fit_piece(piece, body, ref, done):
                         obs_n.append(armour_normals(d["v"], d["f"])[m])
             V, b0, b1, b2 = push_out(V, np.concatenate(obs_v), np.concatenate(obs_n), 0.5, radius=2.0)
             rep.append("%s pauldron push: %d inside before, %d after" % (sd, b0, b1))
+            V, u0, u1 = clear_undersuit(V, done, 0.2, radius=1.2)
+            rep.append("%s pauldron off the sleeve: %d inside before, %d after" % (sd, u0, u1))
             names, wi, ww = weights(V, ref, allow(["torso", "arm"]))
         out[sd] = dict(v=V, f=F, luv=o["luv"], wi=wi, ww=ww, names=names, part=part)
     return out, rep
@@ -393,7 +539,8 @@ def main(body, pieces):
         done[piece] = out
         for sd, d in out.items():
             np.savez(os.path.join(od, "%s_%s.npz" % (piece, sd)), v=d["v"].astype(np.float32), f=d["f"], luv=d["luv"],
-                     wi=d["wi"], ww=d["ww"].astype(np.float32), names=np.array(d["names"]), part=d["part"])
+                     wi=d["wi"], ww=d["ww"].astype(np.float32), names=np.array(d["names"]), part=d["part"],
+                     **({"src": d["src"]} if "src" in d else {}))
         report[piece] = rep
         print(piece, rep)
     rp = os.path.join(od, "fit-report.json")

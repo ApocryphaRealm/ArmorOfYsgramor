@@ -693,7 +693,7 @@ def place_pauldrons(objs, ref, P):
         lat = rot(up, sgn * P["twist"]) @ lat
         u = np.cross(lat, up)
         M = np.stack([u, lat, up], 1)                    # columns: where raw x, raw y (face), raw z (up) go
-        M = rot(u, -sgn * P["tilt"]) @ M
+        M = rot(u, -P["tilt"]) @ M                       # u is mirrored between the sides already
         V = o["v"]
         lo, hi = bb(V)
         s = P["width"] / (hi[0] - lo[0])
@@ -713,7 +713,7 @@ PLACE = {
     "cloak": (place_cloak, dict(cut=-0.10, collar=0.76, top=114.0, bottom=30.0, back_y=-14.0)),
     "gauntlets": (place_gauntlets, dict(cuff=0.62, tip_over=0.6)),
     "boots": (place_boots, dict(len_add=2.2, dy=0.6, sole_z=-0.25, ankle_z=7.0, knee_above_joint=3.0, top=74.0, follow_y=1.0)),
-    "pauldrons": (place_pauldrons, dict(width=17.0, twist=0.0, tilt=0.0, above=6.0, out=5.0, fwd=0.0)),
+    "pauldrons": (place_pauldrons, dict(width=17.0, twist=0.0, tilt=10.0, above=6.0, out=3.0, fwd=0.0)),
 }
 
 

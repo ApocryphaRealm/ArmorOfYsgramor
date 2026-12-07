@@ -36,7 +36,7 @@ MESH_REL = r"armor\ArmorOfYsgramor"
 TEX_REL = r"textures\armor\ArmorOfYsgramor"
 SHAPE = {"helmet": "Ysgramor Helmet", "cuirass": "Ysgramor Cuirass", "gauntlets": "Ysgramor Gauntlet",
          "boots": "Ysgramor Boot", "pauldrons": "Ysgramor Pauldron", "cloak": "Ysgramor Cloak"}
-SIDE = {"R": " R", "L": " L", "C": ""}
+SIDE = {"R": " R", "L": " L", "C": "", "U": " Undersuit", "S": " Straps", "B": " Brooches"}
 ENV_MAP = r"textures\cubemaps\Chitin_e_ebony.dds"
 K_BLEND = 10
 
@@ -133,7 +133,7 @@ def piece_shapes(piece, body, ref):
     """[(shape name, dict(V, F, UV, N, wi, ww, names, part, diffs list aligned to ref sliders or None, kind))]"""
     fd = os.path.join(C.FIT, body)
     out = []
-    for sd in ("R", "L", "C"):
+    for sd in C.SIDES:
         p = os.path.join(fd, "%s_%s.npz" % (piece, sd))
         if not os.path.isfile(p):
             continue
@@ -147,12 +147,12 @@ def piece_shapes(piece, body, ref):
             bl = Blend(ref["V"], V)
             diffs = [bl(D)[src] for _, D in ref["sliders"]]
         wi, ww, names = z["wi"], z["ww"], [str(x) for x in z["names"]]
-        if piece == "cloak":
+        if piece == "cloak" and sd == "C":           # only the cape hangs from the physics bones
             bones, wi, ww, names = cloak_smp.rig(V, F, ref, wi, ww, names)
             set_cape_bones(ref, bones)
         out.append((SHAPE[piece] + SIDE[sd], dict(V=Vs, F=F2, UV=uv, N=N, wi=wi[src], ww=ww[src],
                                                    names=names, part=z["part"],
-                                                   diffs=diffs, kind="armour")))
+                                                   diffs=diffs, kind="armour", tex=C.tex_of(piece, sd))))
     if piece == "cloak":
         arm = [np.load(os.path.join(fd, f))["v"].astype(np.float64) for f in sorted(os.listdir(fd))
                if f.split("_")[0] in ("cuirass", "pauldrons", "boots") and f.endswith(".npz")]
@@ -171,12 +171,27 @@ def piece_shapes(piece, body, ref):
         d, i = cKDTree(ref["V"]).query(B["V"])
         if d.max() > 0.5:
             fail("the %s body shape does not lie on its reference (max %.2f)" % (body, d.max()))
+        # the skin under the undersuit is never seen: those body triangles are left out (no depth fighting 0.25 under
+        # the leather). A body vertex counts as covered when its reference vertex is INSIDE the undersuit (every
+        # reference triangle round it is in the undersuit), so the cut edge stays under the leather.
+        T, keep_t = B["T"], np.ones(len(B["T"]), bool)
+        up = os.path.join(fd, "cuirass_U.npz")
+        if os.path.isfile(up):
+            cov = np.zeros(len(ref["V"]), bool)
+            cov[np.load(up)["src"]] = True
+            bad = np.zeros(len(ref["V"]), bool)
+            RT = ref["T"]
+            for j in range(3):
+                bad[RT[~cov[RT].all(1), j]] = True
+            inner = cov & ~bad
+            keep_t = ~inner[i][T].all(1)
         nb = len(B["bones"])
         order = np.argsort(-B["W"], axis=1)[:, :4]
         ww = np.take_along_axis(B["W"], order, 1)
         ww /= np.maximum(ww.sum(1, keepdims=True), 1e-9)
-        out.append((B["name"], dict(V=B["V"], F=B["T"], UV=B["UV"], N=B["N"], wi=order, ww=ww, names=B["bones"],
-                                    part=None, parts_src=(B["partitions"], B["partition_tris"]),
+        ptris = np.asarray(B["partition_tris"])
+        out.append((B["name"], dict(V=B["V"], F=T[keep_t], UV=B["UV"], N=B["N"], wi=order, ww=ww, names=B["bones"],
+                                    part=None, parts_src=(B["partitions"], ptris[keep_t] if len(ptris) else ptris),
                                     diffs=[D[i] for _, D in ref["sliders"]], kind="body")))
         if nb == 0:
             fail("body has no bones")
@@ -202,6 +217,7 @@ def body_shader(body):
 
 
 def set_armour_shader(sh, piece, double_sided):
+    """piece: the texture set's name (the piece's own, or undersuit / brooch)"""
     pr = sh.shader.properties
     pr.Shader_Type = 1                      # EnvironmentMap, as vanilla ebony
     pr.Shader_Flags_1 = 0x82400383           # vanilla ebony armour: Specular, Skinned, Env_Mapping, ZBuffer, Remappable...
@@ -244,7 +260,7 @@ def write_nif(path, shapes, ref, piece, X_of, skinned=True):
         if d["kind"] == "body":
             set_body_shader(sh, ref["_body"])
         elif d["kind"] == "armour":
-            set_armour_shader(sh, piece, double_sided=piece in ("cloak",))
+            set_armour_shader(sh, d.get("tex", piece), double_sided=piece in ("cloak",))
         else:
             # kind "proxy": no shader at all - an SMP collision shape that never draws (as the Sons of Skyrim cape's);
             # the shader link pynifly makes is cut after saving (unlink_proxy_shaders)
@@ -333,7 +349,7 @@ def write_go(path, shapes, piece):
         uvs = [(float(u), float(1.0 - v)) for u, v in d["UV"]]
         sh = nf.createShapeFromData(name, [tuple(map(float, x)) for x in X], [tuple(map(int, t)) for t in d["F"]],
                                     uvs, [tuple(map(float, x)) for x in d["N"]], parent=node)
-        set_armour_shader(sh, piece, double_sided=piece in ("cloak",))
+        set_armour_shader(sh, d.get("tex", piece), double_sided=piece in ("cloak",))
         sh.shader.properties.Shader_Flags_1 &= ~0x2
         sh.save_shader_attributes()
     half = (hi - lo) / 2 / HSF

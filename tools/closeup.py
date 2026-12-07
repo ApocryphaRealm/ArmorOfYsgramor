@@ -1,6 +1,6 @@
 r"""Close-up renders of the hands and shoulders on one body, from a fit folder (default the current fit).
 
-py -3 closeup.py <himbo|cbbe> <out prefix> [--fit <fit dir>] [--engine CYCLES|WORKBENCH] [--what hands,shoulders,shoulderside,clasp,cloak,legs,knee,rear]
+py -3 closeup.py <himbo|cbbe> <out prefix> [--fit <fit dir>] [--engine CYCLES|WORKBENCH] [--what hands,shoulders,shoulderside,sleeve,clasp,cloak,legs,knee,rear]
 Writes <out prefix>_<what>.jpg sheets (front / side / back / three-quarter), body + the piece(s) for that region.
 """
 import os
@@ -15,7 +15,8 @@ import proof
 REGION = {"hands": (["gauntlets"], "R"), "shoulders": (["pauldrons", "cuirass"], None),
           "clasp": (["cloak", "cuirass", "pauldrons"], None), "cloak": (["cloak", "cuirass", "pauldrons", "boots"], None),
           "legs": (["boots", "cuirass"], None), "knee": (["boots"], "R"),
-          "rear": (["cuirass", "boots"], None), "shoulderside": (["pauldrons", "cuirass"], None)}
+          "rear": (["cuirass", "boots"], None), "shoulderside": (["pauldrons", "cuirass"], None),
+          "sleeve": (["gauntlets", "cuirass", "pauldrons", "boots"], None)}
 
 
 def main(argv):
@@ -29,14 +30,14 @@ def main(argv):
         pieces, only = REGION[what]
         arm = []
         for p in pieces:
-            for sd in "RLC":
+            for sd in C.SIDES:
                 f = os.path.join(fitdir, body, "%s_%s.npz" % (p, sd))
                 if not os.path.isfile(f) or (only and sd != only):
                     continue
                 z = np.load(f)
                 mp = os.path.join(C.PROOF, "_mesh", "cu_%s_%s_%s_%s.npz" % (os.path.basename(out), body, p, sd))
                 C.save_mesh(mp, z["v"], z["f"], z["luv"])
-                a = os.path.join(C.STAGE_A, p)
+                a = os.path.join(C.STAGE_A, C.tex_of(p, sd))
                 arm.append(dict(npz=mp, albedo=os.path.join(a, "albedo.png"), normal=os.path.join(a, "normal.png"),
                                 rough=os.path.join(a, "rough.png"), metal=os.path.join(a, "metal.png")))
         if what == "hands":
@@ -61,6 +62,10 @@ def main(argv):
             tgt = [0.0, -3.0, 100.0]
             ext = 40.0
             views = ["side", "left", "front", "back"]
+        elif what == "sleeve":                  # the right arm: sleeve from the shoulder into the gauntlet's cuff
+            tgt = [22.0, -2.0, 88.0]
+            ext = 44.0
+            views = ["front", "side", "back", "three"]
         elif what == "cloak":
             tgt = [0.0, -4.0, 85.0]
             ext = 80.0

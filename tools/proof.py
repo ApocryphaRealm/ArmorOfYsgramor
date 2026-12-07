@@ -38,14 +38,14 @@ def body_mesh(body, ref):
 def piece_meshes(body, piece):
     fd = os.path.join(C.FIT, body)
     out = []
-    for sd in "RLC":
+    for sd in C.SIDES:
         f = os.path.join(fd, "%s_%s.npz" % (piece, sd))
         if not os.path.isfile(f):
             continue
         z = np.load(f)
         p = os.path.join(C.PROOF, "_mesh", "%s_%s_%s.npz" % (body, piece, sd))
         C.save_mesh(p, z["v"], z["f"], z["luv"])
-        a = os.path.join(C.STAGE_A, piece)
+        a = os.path.join(C.STAGE_A, C.tex_of(piece, sd))
         out.append(dict(npz=p, albedo=os.path.join(a, "albedo.png"), normal=os.path.join(a, "normal.png"),
                         rough=os.path.join(a, "rough.png"), metal=os.path.join(a, "metal.png")))
     return out

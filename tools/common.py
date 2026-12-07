@@ -12,6 +12,16 @@ os.environ["YSG_WORK"] = WORK
 STAGE_A = os.path.join(WORK, "stageA")
 FIT = os.path.join(WORK, "fit")
 PROOF = os.path.join(WORK, "proof")
+# fit file sides: R / L / C the piece itself; U the undersuit (cuirass), S the cloak's straps, B its brooches
+SIDES = "RLCUSB"
+SIDE_TEX = {"U": "undersuit", "S": "undersuit", "B": "brooch"}
+
+
+def tex_of(piece, side):
+    """the texture set a fit file's shape uses (stage A folder / texture name)"""
+    return SIDE_TEX.get(side, piece)
+
+
 BLENDER = os.environ.get("BLENDER", r"C:\Program Files\Blender Foundation\Blender 5.2\blender.exe")
 
 
