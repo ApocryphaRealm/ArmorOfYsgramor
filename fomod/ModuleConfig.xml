@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://qconsulting.ca/fo3/ModConfig5.0.xsd">
+	<moduleName>Armor of Ysgramor</moduleName>
+	<requiredInstallFiles>
+		<folder source="Common" destination="" priority="0" />
+	</requiredInstallFiles>
+	<installSteps order="Explicit">
+		<installStep name="Textures">
+			<optionalFileGroups order="Explicit">
+				<group name="Which textures?" type="SelectExactlyOne">
+					<plugins order="Explicit">
+						<plugin name="PBR (Community Shaders)">
+							<description>Physically based textures (albedo, normal and a roughness, metal and occlusion map) for Community Shaders with True PBR. Choose this only if you use Community Shaders; without it the armour shows wrongly. Male meshes are fitted to HIMBO, female meshes to CBBE 3BA, with BodySlide projects for both.</description>
+							<image path="fomod\images\himbo_set.jpg" />
+							<files>
+								<folder source="PBR" destination="" priority="0" />
+							</files>
+							<typeDescriptor><type name="Optional" /></typeDescriptor>
+						</plugin>
+						<plugin name="Standard textures">
+							<description>Ordinary diffuse, normal and environment-mask textures that work in any game, with or without Community Shaders. Male meshes are fitted to HIMBO, female meshes to CBBE 3BA, with BodySlide projects for both.</description>
+							<image path="fomod\images\cbbe_set.jpg" />
+							<files>
+								<folder source="Standard" destination="" priority="0" />
+							</files>
+							<typeDescriptor><type name="Recommended" /></typeDescriptor>
+						</plugin>
+					</plugins>
+				</group>
+			</optionalFileGroups>
+		</installStep>
+		<installStep name="Ysgramor's Tomb">
+			<optionalFileGroups order="Explicit">
+				<group name="When does the tomb open?" type="SelectExactlyOne">
+					<plugins order="Explicit">
+						<plugin name="After the Companions questline">
+							<description>The tomb stays sealed until Glory of the Dead is complete. Then the sarcophagus lid and one bridge cage piece fade away, and Ysgramor lies in the open sarcophagus wearing the set.</description>
+							<typeDescriptor><type name="Recommended" /></typeDescriptor>
+						</plugin>
+						<plugin name="From the start (no Companions questline)">
+							<description>For games where the Companions questline cannot be finished. The first time you enter the tomb, the portcullis in the entrance chamber opens and the sarcophagus is open, with no quest needed. Adds one small light plugin, "ArmorOfYsgramor - No Companions requirement.esp", that changes a single setting of this mod. It can be turned on or off on a save you already have.</description>
+							<files>
+								<folder source="NoCompanions" destination="" priority="0" />
+							</files>
+							<typeDescriptor><type name="Optional" /></typeDescriptor>
+						</plugin>
+					</plugins>
+				</group>
+			</optionalFileGroups>
+		</installStep>
+	</installSteps>
+</config>
