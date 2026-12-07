@@ -14,6 +14,9 @@ import fit
 from fit import groups_of, push_out, radial_fit, weights
 
 HEAD = "NPC Head [Head]"
+BOOT = dict(kmax=1.7, crotch_z=56.0, inner_x=-1.0)
+CLOAK = dict(clr=1.2, radius=5.0)
+GLOVE = dict(cut=-1.0, glove_up=3.0, glove_off=0.3, glove_uv="leather", min_frag=0.02)
 
 
 def slice_centers(B, zs, half=1.5):
@@ -97,14 +100,11 @@ def fit_piece(piece, body, ref, done):
             names, wi, ww = weights(V, ref, allow(["torso", "thigh", "arm"]), sym_below=(70, 52, 9.0))
             # arm bones only where the vest reaches over the shoulder
         elif piece == "cloak":
-            bi2 = np.concatenate([body_sel(ref, ["torso", "thigh"]), body_sel(ref, ["arm"], zmin=98)])
-            V, b0, b1, b2 = push_out(V, V_ref[bi2], N_ref[bi2], 1.0, radius=2.5)
-            rep.append("cloak push: %d inside before, %d after" % (b0, b1))
-            if "cuirass" in done:
-                cv = np.concatenate([d["v"] for d in done["cuirass"].values()])
-                cn = np.concatenate([armour_normals(d["v"], d["f"]) for d in done["cuirass"].values()])
-                V, b0, b1, b2 = push_out(V, cv, cn, 0.5, radius=2.5, rounds=4)
-                rep.append("cloak over cuirass: %d inside before, %d after" % (b0, b1))
+            # Fit to the ARMOURED silhouette (owner, 2026-12-06: the 1.0.0 cloak sat "inside the armor and body").
+            # 1.0.0 pushed it off the cuirass vertex by vertex, which failed under the cuirass's back plate: the
+            # nearest cuirass vertex there was on the plate's INNER face, whose normal points in, so a cloak vertex
+            # under the plate read as outside. Now every cloak vertex is pushed out along the torso's radius until it
+            # clears the OUTERMOST of body, cuirass, pauldrons and greaves in its (height, angle) bin by CLOAK["clr"].
             # open the front and the bottom: Meshy made the cloak a closed solid
             cen = V[F].mean(1)
             fn = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
@@ -119,6 +119,18 @@ def fit_piece(piece, body, ref, done):
             V = V[used]
             F = remap[F]
             rep.append("cloak front/bottom cut: kept %d of %d triangles" % (keep.sum(), len(keep)))
+            obs = [V_ref[body_sel(ref, ["torso", "thigh"])], V_ref[body_sel(ref, ["arm"], zmin=98)]]
+            for other in ("cuirass", "pauldrons", "boots"):
+                if other in done:
+                    obs += [d["v"] for d in done[other].values()]
+            B = np.concatenate(obs)
+            zs = np.arange(30, 126, 1.0)
+            cf = slice_centers(V_ref[body_sel(ref, ["torso"])], zs)
+            V, b0, b1, b2 = fit.hull_push(V, B, cf, CLOAK["clr"], radius=CLOAK["radius"])
+            rep.append("cloak over the armour hull: %d inside before, %d after, %d under half clearance" % (b0, b1, b2))
+            bi2 = np.concatenate([body_sel(ref, ["torso", "thigh"]), body_sel(ref, ["arm"], zmin=98)])
+            V, b0, b1, b2 = push_out(V, V_ref[bi2], N_ref[bi2], 1.0, radius=2.5)
+            rep.append("cloak push off the body: %d inside before, %d after" % (b0, b1))
             names, wi, ww = weights(V, ref, allow(["torso", "thigh", "arm"]), sym_below=(72, 30, 30.0))
         elif piece == "gauntlets":
             n = ref["nodes"]
@@ -135,21 +147,54 @@ def fit_piece(piece, body, ref, done):
             rep.append("%s gauntlet radial k %.2f..%.2f" % (sd, kmin, kmax))
             V, b0, b1, b2 = push_out(V, V_ref[bi], N_ref[bi], 0.3, radius=0.8)
             rep.append("%s gauntlet push: %d inside before, %d after" % (sd, b0, b1))
+            V, F, luv, src, msg = fit.glove(V, F, o["luv"], ref, sd, GLOVE)
+            o["luv"] = luv
+            part = np.full(len(F), fit.piece_partition(piece))
+            rep.append(msg)
             names, wi, ww = weights(V, ref, allow(["hand", "arm"]))
+            # the glove is the body's hand: its weights are the body's own, not a blend of neighbours (fingers)
+            g = src >= 0
+            ok = np.array([n_ in names for n_ in ref["bones"]])
+            Wg = ref["W"][src[g]][:, ok]
+            top = np.argsort(-Wg, 1)[:, :4]
+            tw = np.take_along_axis(Wg, top, 1)
+            tw[tw < 0.01] = 0
+            tw /= np.maximum(tw.sum(1, keepdims=True), 1e-9)
+            wi[g], ww[g] = top, tw
         elif piece == "boots":
             bi = body_sel(ref, ["leg", "foot", "thigh"], side=sgn)
-            zs = np.arange(0, 70, 1.0)
+            zs = np.arange(0, 80, 1.0)
             cf = slice_centers(V_ref[body_sel(ref, ["leg", "thigh"], side=sgn)], zs)
-            V, kmin, kmax = radial_fit(V, V_ref[bi], cf, (14, V[:, 2].max() - 0.5), 0.6, 1.6, kmin=0.8, kmax=1.3)
+            V, kmin, kmax = radial_fit(V, V_ref[bi], cf, (14, V[:, 2].max() - 0.5), 0.6, 1.6, kmin=0.8, kmax=BOOT["kmax"])
             rep.append("%s boot radial k %.2f..%.2f" % (sd, kmin, kmax))
-            V, b0, b1, b2 = push_out(V, V_ref[bi], N_ref[bi], 0.4, radius=1.2)
+            # the thigh plate stops short of the crotch on the inner side (the two plates would meet there)
+            cen = V[F].mean(1)
+            lc = cf(cen[:, 2])[:, 0]
+            keep = ~((cen[:, 2] > BOOT["crotch_z"]) & ((cen[:, 0] - lc) * sgn < BOOT["inner_x"]))
+            comp = fit.components(F[keep], len(V))           # and the slivers the cut leaves
+            ids, cnt = np.unique(comp, return_counts=True)
+            small = set(ids[cnt < 0.01 * keep.sum()])
+            kk = np.where(keep)[0]
+            keep[kk[np.array([c in small for c in comp])]] = False
+            if (~keep).any():
+                F = F[keep]
+                o["luv"] = o["luv"][keep]
+                used = np.unique(F)
+                remap = -np.ones(len(V), int)
+                remap[used] = np.arange(len(used))
+                V = V[used]
+                F = remap[F]
+                part = np.full(len(F), fit.piece_partition(piece))
+            rep.append("%s boot inner-thigh cut above z %.0f: %d triangles" % (sd, BOOT["crotch_z"], (~keep).sum()))
+            bi2 = np.concatenate([body_sel(ref, ["leg", "foot", "thigh"]), body_sel(ref, ["torso"], zmax=80)])
+            V, b0, b1, b2 = push_out(V, V_ref[bi2], N_ref[bi2], 0.4, radius=1.5)
             rep.append("%s boot push: %d inside before, %d after" % (sd, b0, b1))
             names, wi, ww = weights(V, ref, allow(["leg", "foot", "thigh"]))
         elif piece == "pauldrons":
             bi = np.concatenate([body_sel(ref, ["torso"], zmin=95), body_sel(ref, ["arm"], zmin=85)])
             obs_v = [V_ref[bi]]
             obs_n = [N_ref[bi]]
-            for other in ("cuirass", "cloak"):
+            for other in ("cuirass",):
                 if other in done:
                     for d in done[other].values():
                         m = d["v"][:, 2] > 90
@@ -162,7 +207,7 @@ def fit_piece(piece, body, ref, done):
     return out, rep
 
 
-ORDER = ["cuirass", "cloak", "pauldrons", "helmet", "gauntlets", "boots"]
+ORDER = ["cuirass", "pauldrons", "boots", "cloak", "helmet", "gauntlets"]   # the cloak goes over pauldrons and greaves
 
 
 def main(body, pieces):

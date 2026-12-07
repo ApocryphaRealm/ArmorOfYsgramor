@@ -154,7 +154,11 @@ def piece_shapes(piece, body, ref):
                                                    names=names, part=z["part"],
                                                    diffs=diffs, kind="armour")))
     if piece == "cloak":
-        out.append(("VirtualBody", cloak_smp.proxy(ref)))
+        arm = [np.load(os.path.join(fd, f))["v"].astype(np.float64) for f in sorted(os.listdir(fd))
+               if f.split("_")[0] in ("cuirass", "pauldrons", "boots") and f.endswith(".npz")]
+        if not arm:
+            fail("the cloak's collision body needs the cuirass, pauldron and greave fits on %s" % body)
+        out.append(("VirtualBody", cloak_smp.proxy(ref, armour=np.concatenate(arm))))
         g = cloak_smp.GROUND
         out.append(("VirtualGround", dict(V=g["V"], F=g["F"], UV=np.zeros((4, 2)), N=np.tile([0, 0, 1.0], (4, 1)),
                                           wi=np.zeros((4, 4), int), ww=np.tile([1.0, 0, 0, 0], (4, 1)),

@@ -72,7 +72,11 @@ def rig(V, F, ref, wi, ww, names):
     return bones, order, w4, allnames
 
 
-def proxy(ref, cell=3.0):
+def proxy(ref, cell=3.0, armour=None, inset=0.2):
+    """VirtualBody: the body's torso, hips, thighs, legs and upper arms clustered to `cell` units. With `armour` (points
+    of the fitted cuirass, pauldrons and greaves) every torso / hip / thigh vertex of the proxy is moved out to the ARMOURED
+    outline (the outermost of body and armour in its height-angle bin, less `inset`), so the cloak collides with the
+    armour it hangs over and cannot fall back inside it (owner, 2026-12-06)."""
     from landmarks import bone_group
     V, T, W = ref["V"], ref["T"], ref["W"]
     grp = np.array([bone_group(b) for b in ref["bones"]])
@@ -98,6 +102,16 @@ def proxy(ref, cell=3.0):
     TT = np.unique(np.sort(TT[ok], 1), axis=0)
     # weights and slider diffs from the nearest original vertex
     _, near = cKDTree(V).query(P)
+    if armour is not None:
+        import fit
+        from fit_all import body_sel, slice_centers
+        tors = (dom[near] != "arm")
+        cf = slice_centers(V[body_sel(ref, ["torso"])], np.arange(30, 126, 1.0))
+        Bh = np.concatenate([V[keep & (dom != "arm")], armour])
+        look = fit.hull_table(Bh, cf, float(Bh[:, 2].min()), float(Bh[:, 2].max()))
+        h, r, rp = look(P)
+        grow = tors & (h > 0) & (r < h - inset)
+        P[grow, :2] += rp[grow] / np.maximum(r[grow], 1e-6)[:, None] * (h[grow] - inset - r[grow])[:, None]
     order = np.argsort(-W[near], axis=1)[:, :4]
     w4 = np.take_along_axis(W[near], order, 1)
     w4 /= np.maximum(w4.sum(1, keepdims=True), 1e-9)

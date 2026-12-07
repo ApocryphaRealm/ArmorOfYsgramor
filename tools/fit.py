@@ -167,6 +167,61 @@ def radial_fit(V, B, center_fn, zr, clr_min, clr_max, kmin=0.7, kmax=1.4, dz=2.0
     return out, float(Ks.min()), float(Ks.max())
 
 
+def hull_table(B, center_fn, z0, z1, dz=1.0, dang=4.0, grow=1):
+    """outermost radius of the points B around the torso axis, per (height, angle) bin, dilated by `grow` bins;
+    bins with no point hold 0. Returns a lookup P -> radius."""
+    from scipy.ndimage import maximum_filter
+    zs = np.arange(z0, z1 + dz, dz)
+    na = int(round(360 / dang))
+    c = center_fn(B[:, 2])
+    rel = B[:, :2] - c
+    r = np.hypot(rel[:, 0], rel[:, 1])
+    a = np.degrees(np.arctan2(rel[:, 1], rel[:, 0])) % 360
+    iz = np.clip(np.round((B[:, 2] - z0) / dz).astype(int), 0, len(zs) - 1)
+    ia = (np.floor(a / dang).astype(int)) % na
+    H = np.zeros((len(zs), na))
+    np.maximum.at(H, (iz, ia), r)
+    H = maximum_filter(H, size=(2 * grow + 1, 2 * grow + 1), mode=("nearest", "wrap"))
+
+    def look(P):
+        cp = center_fn(P[:, 2])
+        rp = P[:, :2] - cp
+        ap = np.degrees(np.arctan2(rp[:, 1], rp[:, 0])) % 360
+        jz = np.clip(np.round((P[:, 2] - z0) / dz).astype(int), 0, len(zs) - 1)
+        ja = (np.floor(ap / dang).astype(int)) % na
+        out = H[jz, ja]
+        out[(P[:, 2] < z0 - dz) | (P[:, 2] > z1 + dz)] = 0
+        return out, np.hypot(rp[:, 0], rp[:, 1]), rp
+    return look
+
+
+def hull_push(V, B, center_fn, clr, radius=2.5, rounds=8, extra=0.2):
+    """push every vertex radially (about the torso axis) out past the outermost obstacle in its bin by clr; the push
+    is smoothed over the mesh so plates move whole, but never below what a vertex needs. Additive and local: a part
+    that already clears the armour is not moved (1.0.x's per-bin SCALING flared the whole mantle when one collar
+    vertex in the bin was inside)."""
+    look = hull_table(B, center_fn, float(B[:, 2].min()), float(B[:, 2].max()))
+    before = None
+    for _ in range(rounds):
+        h, r, rp = look(V)
+        need = np.where(h > 0, h + clr - r, 0)
+        bad = need > 0
+        if before is None:
+            before = int(bad.sum())
+        if not bad.any():
+            break
+        u = np.zeros_like(V)
+        u[:, :2] = rp / np.maximum(r, 1e-6)[:, None]
+        D = u * (np.maximum(need, 0) + np.where(bad, extra, 0))[:, None]
+        S = smooth_field(V, D, radius)
+        mag_need = np.linalg.norm(D, axis=1)
+        mag_s = np.linalg.norm(S, axis=1)
+        scale = np.where(bad & (mag_s < mag_need), mag_need / np.maximum(mag_s, 1e-6), 1.0)
+        V = V + S * np.minimum(scale, 6.0)[:, None]
+    h, r, _ = look(V)
+    return V, before, int(((h > 0) & (r < h)).sum()), int(((h > 0) & (r < h + clr * 0.5)).sum())
+
+
 def weights(V, ref, allowed_bones_fn, K=6, sym_below=None):
     bones = ref["bones"]
     ok = np.array([allowed_bones_fn(b) for b in bones])
@@ -286,6 +341,171 @@ def place_simple(objs, ref, P):
 
 
 
+def uv_charts(F, luv):
+    """connected UV islands: triangles joined across an edge whose two corner UVs match on both sides"""
+    par = np.arange(len(F))
+
+    def find(a):
+        while par[a] != a:
+            par[a] = par[par[a]]
+            a = par[a]
+        return a
+    seen = {}
+    for t, tri in enumerate(F):
+        for j in range(3):
+            a, b = int(tri[j]), int(tri[(j + 1) % 3])
+            ua, ub_ = luv[t, j], luv[t, (j + 1) % 3]
+            key = (a, b) if a < b else (b, a)
+            uv = (tuple(np.round(ua, 5)), tuple(np.round(ub_, 5))) if a < b else (tuple(np.round(ub_, 5)), tuple(np.round(ua, 5)))
+            if key in seen:
+                t2, uv2 = seen[key]
+                if uv2 == uv:
+                    r1, r2 = find(t), find(t2)
+                    if r1 != r2:
+                        par[r1] = r2
+            else:
+                seen[key] = (t, uv)
+    return np.array([find(t) for t in range(len(F))])
+
+
+def transfer_uv(Vd, Fd, Vs, Fs, luv_s):
+    """per-corner UVs for mesh d from the nearest surface of mesh s, every corner of a d triangle taken from ONE UV
+    island of s (so no d triangle straddles an atlas seam and smears)"""
+    bary = np.array([[1, 0, 0], [0, 1, 0], [0, 0, 1], [.5, .5, 0], [0, .5, .5], [.5, 0, .5], [1 / 3, 1 / 3, 1 / 3],
+                     [2 / 3, 1 / 6, 1 / 6], [1 / 6, 2 / 3, 1 / 6], [1 / 6, 1 / 6, 2 / 3]])
+    P = np.einsum("bk,tkd->tbd", bary, Vs[Fs]).reshape(-1, 3)
+    U = np.einsum("bk,tkd->tbd", bary, luv_s).reshape(-1, 2)
+    ch = np.repeat(uv_charts(Fs, luv_s), len(bary))
+    tree = cKDTree(P)
+    cen = Vd[Fd].mean(1)
+    tch = ch[tree.query(cen)[1]]
+    out = np.zeros((len(Fd), 3, 2))
+    for c in np.unique(tch):
+        sel = ch == c
+        tr = cKDTree(P[sel])
+        Uc = U[sel]
+        ts = np.where(tch == c)[0]
+        k = min(3, int(sel.sum()))
+        d, i = tr.query(Vd[Fd[ts]].reshape(-1, 3), k=k)
+        if k == 1:
+            uv = Uc[i]
+        else:
+            w = 1.0 / (d * d + 1e-4)
+            w /= w.sum(1, keepdims=True)
+            uv = np.einsum("nk,nkd->nd", w, Uc[i])
+        out[ts] = uv.reshape(-1, 3, 2)
+    return out
+
+
+def leather_patch(piece, luv, size=96):
+    """the most even non-metal square of the piece's own atlas that lies wholly inside a UV island: (u0, v0, du)"""
+    from PIL import Image, ImageDraw
+    a = os.path.join(C.STAGE_A, piece)
+    A = np.asarray(Image.open(os.path.join(a, "albedo.png")).convert("RGB")).astype(float) / 255
+    M = np.asarray(Image.open(os.path.join(a, "metal.png")).convert("L")).astype(float) / 255
+    N = np.asarray(Image.open(os.path.join(a, "normal.png")).convert("RGB")).astype(float) / 255
+    H, Wd = M.shape
+    cov = Image.new("L", (Wd, H), 0)
+    d = ImageDraw.Draw(cov)
+    for t in luv:
+        d.polygon([(u * Wd, (1 - v) * H) for u, v in t], fill=255)
+    cov = np.asarray(cov) > 0
+    lum = A.mean(2)
+    best = None
+    for y in range(0, H - size, 16):
+        for x in range(0, Wd - size, 16):
+            if not cov[y:y + size, x:x + size].all() or M[y:y + size, x:x + size].max() >= 0.3:
+                continue
+            sc = lum[y:y + size, x:x + size].std() + 0.2 * N[y:y + size, x:x + size].std()
+            if best is None or sc < best[0]:
+                best = (sc, x, y)
+    if best is None:
+        raise SystemExit("no leather patch found in the %s atlas" % piece)
+    _, x, y = best
+    # keep a 10% margin inside the square so bilinear filtering and mips stay on leather
+    m = 0.1 * size
+    return ((x + m) / Wd, 1 - (y + size - m) / H, (size - 2 * m) / Wd)
+
+
+def components(F, nv):
+    par = np.arange(nv)
+
+    def find(a):
+        while par[a] != a:
+            par[a] = par[par[a]]
+            a = par[a]
+        return a
+    for a, b, c in F:
+        for x, y in ((a, b), (b, c)):
+            rx, ry = find(x), find(y)
+            if rx != ry:
+                par[rx] = ry
+    return np.array([find(t[0]) for t in F])
+
+
+def glove(V, F, luv, ref, sd, P):
+    """Replace the hand part of a placed gauntlet with a glove shaped as the body's own hand.
+
+    The owner (2026-12-06, 1.0.0 proofs): "It looks like the hands are on the wrong part of the body" - the Meshy
+    gauntlet is a closed fist, so it covered the wrist and the back of the hand while the body's open hand hung out
+    below it. In game slot 33 hides the body's hands entirely, so the gauntlet has to BE the hand. Kept: the gauntlet
+    from P["cut"] units below the wrist joint upward (the cuff). Added: the body's hand surface (every triangle whose
+    three vertices are hand/finger-weighted) moved out along its normals by P["glove_off"], textured from the nearest
+    surface of the placed gauntlet (one UV island per triangle), and weighted exactly as the body's hand.
+    Returns V, F, luv and the indices of the glove's vertices in the body (-1 for gauntlet vertices)."""
+    from landmarks import bone_group
+    sgn = 1 if sd == "R" else -1
+    n = ref["nodes"]
+    el = n["NPC %s Forearm [%sLar]" % (sd, sd)]["trans"]
+    wr = n["NPC %s Hand [%sHnd]" % (sd, sd)]["trans"]
+    ax = (el - wr) / np.linalg.norm(el - wr)
+    bg = np.array([bone_group(b) for b in ref["bones"]])
+    dom = bg[ref["W"].argmax(1)]
+    zl = (ref["V"] - wr) @ ax
+    side = np.sign(ref["V"][:, 0]) == sgn
+    # the hand, and the forearm up to P["glove_up"] above the wrist joint so the glove runs on under the cuff
+    ih = np.where(side & ((dom == "hand") | ((dom == "arm") & (zl < P.get("glove_up", 0)))))[0]
+    T = ref["T"]
+    ht = T[np.isin(T, ih).all(1)]
+    used = np.unique(ht)
+    remap = -np.ones(len(ref["V"]), int)
+    remap[used] = np.arange(len(used))
+    Vg = ref["V"][used] + ref["N"][used] * P["glove_off"]
+    Fg = remap[ht]
+    if P.get("glove_uv") == "leather":
+        # the gauntlet's own leather, laid on by a flat projection across the back of the hand
+        u0, v0, du = leather_patch("gauntlets", luv)
+        lat = np.cross(ax, [0, 1.0, 0])
+        lat /= np.linalg.norm(lat)
+        L = Vg - wr
+        a1, a2 = L @ ax, L @ lat
+        sc = du / max(np.ptp(a1), np.ptp(a2))
+        uv = np.stack([u0 + (a1 - a1.min()) * sc, v0 + (a2 - a2.min()) * sc], 1)
+        luv_g = uv[Fg]
+    else:
+        luv_g = transfer_uv(Vg, Fg, V, F, luv)
+    # cuff: gauntlet triangles above the cut, without the small fragments the cut leaves of the fist's plates
+    zc = (V[F].mean(1) - wr) @ ax
+    keep = zc > -P["cut"]
+    comp = components(F[keep], len(V))
+    ids, cnt = np.unique(comp, return_counts=True)
+    small = set(ids[cnt < P.get("min_frag", 0.02) * keep.sum()])
+    kk = np.where(keep)[0]
+    keep[kk[np.array([c in small for c in comp])]] = False
+    Fk = F[keep]
+    uk = np.unique(Fk)
+    rk = -np.ones(len(V), int)
+    rk[uk] = np.arange(len(uk))
+    Vk = V[uk]
+    Fk = rk[Fk]
+    Vo = np.concatenate([Vk, Vg])
+    Fo = np.concatenate([Fk, Fg + len(Vk)])
+    luv_o = np.concatenate([luv[keep], luv_g])
+    src = np.concatenate([-np.ones(len(Vk), int), used])
+    return Vo, Fo, luv_o, src, "%s glove: %d body hand triangles, cuff kept %d of %d triangles" % (
+        sd, len(Fg), keep.sum(), len(F))
+
+
 def pca_axes(V):
     c = V.mean(0)
     w, U = np.linalg.eigh(np.cov((V - c).T))
@@ -384,16 +604,38 @@ def place_boots(objs, ref, P):
                       (Fz[:, 1].min() + Fz[:, 1].max()) / 2 + P["dy"] - (sole[:, 1].min() + sole[:, 1].max()) / 2,
                       Fz[:, 2].min() + P["sole_z"] - lo[2]])
         V = V + t
-        # lean the shaft onto the leg: x shear above the ankle so the shaft centre at calf height meets the leg's
+        # Heights: 1.0.0 scaled the whole greave uniformly by the foot's length, which left the knee cop on the
+        # shin and the thigh plate on the knee (owner, 2026-12-06: "the knees are way lower than they should be,
+        # and the thigh section of the armor should be covering the thighs up to the ... waist"). Now the height
+        # is mapped piecewise: the foot and ankle keep the foot's scale, the knee cop's centre (found as the most
+        # forward bulge in the middle of the greave) goes to the body's knee, and the top rim goes to P["top"].
+        z = V[:, 2]
+        zl, zh = z.min(), z.max()
+        mid = (z > zl + 0.45 * (zh - zl)) & (z < zl + 0.7 * (zh - zl))
+        bins = np.linspace(zl + 0.45 * (zh - zl), zl + 0.7 * (zh - zl), 13)
+        fy = [V[mid & (np.abs(z - b) < (bins[1] - bins[0]))][:, 1].max() for b in bins]
+        zk = float(bins[int(np.argmax(fy))])
+        knee = ref["nodes"]["NPC %s Calf [%sClf]" % (sd, sd)]["trans"][2] + P["knee_above_joint"]
+        za = min(P["ankle_z"], zk - 1)
+        src = [zl, za, zk, zh]
+        dst = [zl, za, knee, P["top"]]
+        V[:, 2] = np.interp(z, src, dst)
+        # lean the whole greave onto the leg: each height's centre follows the leg's centre at that height
         L = ref["V"][np.isin(dom, ["leg", "thigh"]) & (np.sign(ref["V"][:, 0]) == sgn)]
-        z1 = min(P["shear_z"], V[:, 2].max() - 3)
-        lx = L[np.abs(L[:, 2] - z1) < 1.5][:, 0].mean()
-        bx = V[np.abs(V[:, 2] - z1) < 1.5][:, 0].mean()
-        z0 = 8.0
-        f = np.clip((V[:, 2] - z0) / (z1 - z0), 0, None)
-        V[:, 0] += f * (lx - bx)
+        zs = np.arange(P["ankle_z"], P["top"] + 1, 2.0)
+        off = np.zeros((len(zs), 2))
+        for i, zz in enumerate(zs):
+            lb = L[np.abs(L[:, 2] - zz) < 1.5]
+            vb = V[np.abs(V[:, 2] - zz) < 1.5]
+            if len(lb) > 3 and len(vb) > 3:
+                off[i] = (lb[:, :2].min(0) + lb[:, :2].max(0)) / 2 - (vb[:, :2].min(0) + vb[:, :2].max(0)) / 2
+        from scipy.ndimage import gaussian_filter1d
+        off = gaussian_filter1d(off, 1.5, axis=0, mode="nearest")
+        w = np.clip((V[:, 2] - P["ankle_z"]) / 6.0, 0, 1)           # the foot stays where the sole put it
+        V[:, 0] += w * np.interp(V[:, 2], zs, off[:, 0])
+        V[:, 1] += w * np.interp(V[:, 2], zs, off[:, 1]) * P["follow_y"]
         o["v"] = V
-        rep.append("%s boot scale %.2f height %.1f shear %.2f" % (sd, s, V[:, 2].max(), lx - bx))
+        rep.append("%s boot scale %.2f, knee cop %.2f -> z %.1f, top -> %.1f" % (sd, s, zk, knee, P["top"]))
     return rep
 
 
@@ -407,21 +649,27 @@ def place_pauldrons(objs, ref, P):
         s = P["width"] / (hi[0] - lo[0])
         c = (lo + hi) / 2
         V = (V - c) * s
-        V = V @ rot([0, 1, 0], -sgn * P["tilt"]).T
+        # Meshy stands the pauldron with its outer face (the scale lames) towards the viewer (+Y after the turn).
+        # 1.0.0 left it that way, lying on the front of the chest (owner, 2026-12-06: "the pauldrons need to be
+        # angled back like they sit on the shoulders and point to the left and right of the body"). Yaw the face
+        # outward (and a little back), then roll the top in towards the neck so the plate follows the upper arm.
+        V = V @ rot([0, 0, 1], -sgn * P["yaw"]).T
+        V = V @ rot([0, 1, 0], -sgn * P["roll"]).T
+        V = V @ rot([1, 0, 0], P["pitch"]).T
         lo, hi = bb(V)
         V = V + np.array([sgn * P["x"] - (lo[0] + hi[0]) / 2, P["y"] - (lo[1] + hi[1]) / 2, P["top"] - hi[2]])
         o["v"] = V
-        rep.append("%s pauldron scale %.2f" % (sd, s))
+        rep.append("%s pauldron scale %.2f yaw %.0f roll %.0f pitch %.0f" % (sd, s, P["yaw"], P["roll"], P["pitch"]))
     return rep
 
 
 PLACE = {
     "helmet": (place_helmet, dict(smin=18.5, smax=18.6, clr_top=0.8, clr_back=0.8, brow_z=121.0, clr=0.4, tolerate=10 ** 6)),
     "cuirass": (place_simple, dict(width=31.5, yc=-1.5, top=117.5)),
-    "cloak": (place_simple, dict(width=38.0, yc=-4.0, top=121.0)),
+    "cloak": (place_simple, dict(width=44.0, yc=-5.0, top=119.0)),
     "gauntlets": (place_gauntlets, dict(cuff=0.62, tip_over=0.6)),
-    "boots": (place_boots, dict(len_add=2.2, dy=0.6, sole_z=-0.25, shear_z=30.0)),
-    "pauldrons": (place_pauldrons, dict(width=17.0, tilt=12.0, x=15.0, y=-3.0, top=113.5)),
+    "boots": (place_boots, dict(len_add=2.2, dy=0.6, sole_z=-0.25, ankle_z=7.0, knee_above_joint=3.0, top=74.0, follow_y=1.0)),
+    "pauldrons": (place_pauldrons, dict(width=17.0, yaw=100.0, roll=35.0, pitch=-8.0, x=16.5, y=-4.0, top=115.0)),
 }
 
 
